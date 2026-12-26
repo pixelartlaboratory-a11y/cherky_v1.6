@@ -1,0 +1,685 @@
+--- a/src/components/ControlMenu.tsx
++++ b/src/components/ControlMenu.tsx
+@@ -1,6 +1,6 @@
+ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+ import type { Engine } from "../lib/engine";
+-import { CARD_COLORS, COLORS, VIVID_COLORS } from "../lib/theme";
++import { CARD_COLORS, COLORS, VIVID_COLORS, withAlpha } from "../lib/theme";
+ import { LANG_NAMES, cycleLang, t, useLang } from "../lib/i18n";
+ import { isSoundOn, onSoundChange, toggleSound } from "../lib/sound";
+ import { metrics, safe, useCompact } from "../lib/ui";
+@@ -8,10 +8,16 @@
+ import LanguageIcon from "./LanguageIcon";
+ import ThemeIcon from "./ThemeIcon";
+ 
+-/** how long Settings stays open when nothing is touched (ms) */
+-const IDLE_MS = 5000;
+-/** the gap between the Settings button and the drop-down that opens under it (px) */
+-const DROP_GAP = 10;
++/** how long Settings stays open when nothing is touched (ms) — a whole minute, so it is never shut under a hand that paused to think */
++const IDLE_MS = 60_000;
++/** the room between two rows of the drop-down (px): enough that each button stands on its own */
++const ROW_GAP = 16;
++/** the room added between the round buttons at the top (the dark / light button and the gear) (px) */
++const BTN_GAP = 6;
++/** the gap between the round buttons at the top and the first row of the drop-down that opens under them (px): the rows start well below them */
++const DROP_GAP = 28;
++/** how long the drop-down and its shade take to fade away again before they leave the page (ms) — see .settings-menu / .settings-scrim in the CSS */
++const EXIT_MS = 340;
+ /** how long the tick stays on the Reset row after it has been used (ms) */
+ const DONE_MS = 1800;
+ 
+@@ -99,12 +105,12 @@
+     <span
+       aria-hidden
+       data-row-switch
+-      className="relative shrink-0 rounded-full transition-colors"
++      className="settings-switch relative shrink-0 rounded-full"
+       style={{ width: w, height: h, border: "1.5px solid var(--row-ink)", background: on ? "var(--row-ink)" : "transparent" }}
+     >
+       <span
+-        className="absolute rounded-full transition-transform"
+-        style={{ top: (h - 3 - knob) / 2, left: edge, width: knob, height: knob, background: on ? "var(--row-bg)" : "var(--row-ink)", transform: on ? `translateX(${travel}px)` : "none" }}
++        className="settings-switch-knob absolute rounded-full"
++        style={{ top: (h - 3 - knob) / 2, left: edge, width: knob, height: knob, background: on ? "var(--row-knob)" : "var(--row-ink)", transform: on ? `translateX(${travel}px)` : "none" }}
+       />
+     </span>
+   );
+@@ -137,6 +143,10 @@
+   /** Reset has just been used: a tick shows for a moment */
+   const [resetDone, setResetDone] = useState(false);
+   const soundOn = useSyncExternalStore(onSoundChange, isSoundOn, () => true);
++  /** the drop-down is still on the page: while it is open, and for a moment after, while it fades away */
++  const [mounted, setMounted] = useState(false);
++  const shown = open || mounted;
++  const closing = shown && !open;
+   const dark = engine.dark;
+   const ink = dark ? COLORS.card : COLORS.umber;
+   const panel = dark ? "#26262a" : "#ffffff";
+@@ -159,13 +169,23 @@
+     return () => window.removeEventListener("keydown", k, true);
+   }, [open]);
+ 
+-  // Every visit starts with the rows, with no colours open and no tick.
++  // The drop-down is kept on the page for EXIT_MS after it is put away, so that it can fade out instead of vanishing.
+   useEffect(() => {
+-    if (open) return;
++    if (open) {
++      setMounted(true);
++      return;
++    }
++    const id = window.setTimeout(() => setMounted(false), EXIT_MS);
++    return () => window.clearTimeout(id);
++  }, [open]);
++
++  // Every visit starts with the rows, with no colours open and no tick (put back once the drop-down has gone, so nothing jumps while it fades).
++  useEffect(() => {
++    if (shown) return;
+     setPicking(false);
+     setBright(false);
+     setResetDone(false);
+-  }, [open]);
++  }, [shown]);
+   useEffect(() => {
+     if (!resetDone) return;
+     const id = window.setTimeout(() => setResetDone(false), DONE_MS);
+@@ -184,8 +204,8 @@
+     return () => observer.disconnect();
+   }, [open]);
+ 
+-  // Settings puts itself away when nothing has been touched for IDLE_MS. Every touch, key or wheel turn while it is open starts the
+-  // count again (a tap on one of the rows that keep it open included), so it never closes under a hand that is still using it.
++  // Settings puts itself away when nothing has been touched for IDLE_MS (a full minute now). Every touch, key or wheel turn while it is
++  // open starts the count again (a tap on one of the rows that keep it open included), so it never closes under a hand still using it.
+   useEffect(() => {
+     if (!open) return;
+     let id = window.setTimeout(() => setOpen(false), IDLE_MS);
+@@ -201,6 +221,24 @@
+     };
+   }, [open]);
+ 
++  // A tap anywhere that is not one of the drop-down's own buttons puts it away: the shade catches most of them, but whatever sits above
++  // it (the archive's round corner button) — or anything the shade cannot see — is caught here too. The tap is not swallowed, so the
++  // thing that was tapped still goes and does its own work afterwards.
++  useEffect(() => {
++    if (!open) return;
++    const away = (e: Event) => {
++      const target = e.target as Node | null;
++      if (target && rootRef.current?.contains(target)) return;
++      setOpen(false);
++    };
++    window.addEventListener("pointerdown", away, true);
++    window.addEventListener("touchstart", away, true);
++    return () => {
++      window.removeEventListener("pointerdown", away, true);
++      window.removeEventListener("touchstart", away, true);
++    };
++  }, [open]);
++
+   /** a row that does its work and (unless it is told to close the drop-down) leaves it open */
+   const act = (fn: () => void, keepOpen = true) => () => {
+     setResetDone(false);
+@@ -261,7 +299,7 @@
+       data-done={r.done ? "true" : undefined}
+       onClick={r.onClick}
+       className="settings-row drop-in"
+-      style={{ height: rowH, paddingLeft: pad, paddingRight: pad, gap: compact ? 8 : 10, fontSize: compact ? 12.5 : 13, animationDelay: `${i * 24}ms` }}
++      style={{ height: rowH, paddingLeft: pad, paddingRight: pad, gap: compact ? 8 : 10, fontSize: compact ? 12.5 : 13, animationDelay: `${40 + i * 30}ms` }}
+     >
+       <span data-row-title className="min-w-0 flex-1 truncate">
+         {r.label}
+@@ -279,7 +317,8 @@
+   const palette = bright ? VIVID_COLORS : CARD_COLORS;
+   const inner = (width || 210) - 3 - 28;
+   const sd = Math.max(16, Math.min(u.drop - 4, Math.floor((inner - CARD_COLORS.length * 6) / (CARD_COLORS.length + 1))));
+-  const ring = (chosen: boolean) => (chosen ? "0 0 0 2px var(--row-bg), 0 0 0 3.5px var(--row-ink)" : "0 0 0 0 transparent");
++  // (the chosen circle carries a line of the light colour round it — the circles themselves are the only thing drawn there)
++  const ring = (chosen: boolean) => (chosen ? "0 0 0 2.5px var(--row-ink)" : "0 0 0 0 transparent");
+   const strip = (
+     <div
+       role="group"
+@@ -302,7 +341,7 @@
+             if (!bright) setPicking(false);
+             onChange();
+           }}
+-          className="shrink-0 rounded-full transition-transform active:scale-95"
++          className="shrink-0 rounded-full transition-[scale,box-shadow] duration-300 ease-out active:scale-95"
+           style={{ width: sd, height: sd, background: c, boxShadow: `inset 0 0 0 1px var(--row-swatch-line), ${ring(colour === c)}` }}
+         />
+       ))}
+@@ -313,7 +352,7 @@
+         aria-label={bright ? t("Back to the usual colours") : t("Bright colours")}
+         title={bright ? t("Back to the usual colours") : t("Bright colours")}
+         onClick={() => setBright((b) => !b)}
+-        className="relative shrink-0 overflow-hidden rounded-full transition-transform active:scale-95"
++        className="relative shrink-0 overflow-hidden rounded-full transition-[scale,box-shadow] duration-300 ease-out active:scale-95"
+         style={{ width: sd, height: sd, boxShadow: `inset 0 0 0 1px var(--row-swatch-line), ${ring(bright || !CARD_COLORS.includes(colour))}` }}
+       >
+         <PieSlices colors={bright ? CARD_COLORS : VIVID_COLORS} size={sd} />
+@@ -321,25 +360,33 @@
+     </div>
+   );
+ 
+-  // (the colours of the rows follow the theme through these: the rows are the search bar's white, or the dark panel's own colour)
++  // While the drop-down is open its buttons carry no fill of their own: they are drawn as lines over the blurred shade behind them — in
++  // the app's DARK colour on the light page (the shade there is a pale veil), and in the pale card colour on the dark page (the shade
++  // there is a deep one). So the words, the icons, the frames — the gear / cross and the dark / light button too — and the thin line
++  // between the buttons and the switches always stand out. A breath of the same colour, never a solid one, is the hover.
++  const fg = dark ? COLORS.card : COLORS.ink;
+   const vars = {
+-    "--row-ink": ink,
+-    "--row-bg": dark ? "#171719" : "#ffffff",
+-    "--row-hover": dark ? "#26262a" : "#f3f2ee",
+-    "--row-line": dark ? "rgba(216,213,204,0.4)" : "rgba(255,255,255,0.78)",
++    "--row-ink": fg,
++    "--row-bg": "transparent",
++    "--row-hover": withAlpha(fg, dark ? 0.14 : 0.07),
++    "--row-line": withAlpha(fg, 0.5),
++    // (the knob of a lit switch is the colour of the page, so that it shows on the track)
++    "--row-knob": dark ? COLORS.ink : COLORS.white,
+     "--row-swatch-line": dark ? "rgba(216,213,204,0.35)" : "rgba(71,68,64,0.35)",
+   } as CSSProperties;
+ 
+   return (
+     // (`data-settings-open`: the page this sits in leaves the Esc key to the drop-down while it is open)
+-    <div ref={rootRef} data-ui data-settings-open={open} dir="ltr" className="relative z-50 flex w-full shrink-0 items-center justify-end" style={{ height: u.btn, gap: u.gap }}>
+-      {/* a darker, softly blurred shade over the screen, so the rows stand out — and a tap anywhere else puts the drop-down away (and only
+-          that: the tap goes no further). It is under the buttons and the rows (they are z-[1]) and over everything else on the page */}
+-      {open && (
++    <div ref={rootRef} data-ui data-settings-open={open} dir="ltr" className="relative z-50 flex w-full shrink-0 items-center justify-end" style={{ height: u.btn, gap: u.gap + BTN_GAP }}>
++      {/* a blurred shade over the screen, so the rows stand out: on the dark page it is deeper and darker, on the light page it is a paler,
++          lighter veil. A tap anywhere else puts the drop-down away (and only that: the tap goes no further). It is under the buttons and the
++          rows (they are z-[1]) and over everything else on the page. When the drop-down is put away it fades out (data-closing). */}
++      {shown && (
+         <div
+           data-settings-scrim
++          data-closing={closing ? "true" : undefined}
+           aria-hidden="true"
+-          className="settings-scrim shade-in fixed inset-0 z-0"
++          className="settings-scrim fixed inset-0 z-0"
+           onClick={(e) => { e.stopPropagation(); setOpen(false); }}
+         />
+       )}
+@@ -354,13 +401,15 @@
+           engine.toggleDark();
+           onChange();
+         }}
+-        className="relative z-[1] flex shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
++        className="settings-round relative z-[1] flex shrink-0 items-center justify-center rounded-full active:scale-95"
+         style={{
+           width: u.btn,
+           height: u.btn,
+-          background: dark ? COLORS.card : panel,
+-          color: dark ? COLORS.ink : ink,
+-          border: `1.5px solid ${edge}`,
++          // (while the drop-down is open it loses its fill too, and is drawn as a line in the same colour as the rows under it: the app's
++          //  dark colour on the light page, the pale card colour on the dark one. It stays exactly where it was.)
++          background: open ? "transparent" : dark ? COLORS.card : panel,
++          color: open ? fg : dark ? COLORS.ink : ink,
++          border: `1.5px solid ${open ? fg : edge}`,
+         }}
+       >
+         <ThemeIcon dark={dark} size={big} />
+@@ -375,31 +424,35 @@
+         aria-controls={open ? menuId : undefined}
+         aria-expanded={open}
+         onClick={() => setOpen((o) => !o)}
+-        className="relative z-[1] flex shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
++        className="settings-round relative z-[1] flex shrink-0 items-center justify-center rounded-full active:scale-95"
+         style={{
+           width: u.btn,
+           height: u.btn,
+-          background: open ? (dark ? COLORS.card : COLORS.umber) : panel,
+-          color: open ? (dark ? COLORS.ink : COLORS.card) : ink,
+-          border: `1.5px solid ${edge}`,
++          background: open ? "transparent" : panel,
++          color: open ? fg : ink,
++          border: `1.5px solid ${open ? fg : edge}`,
+         }}
+       >
+-        {open ? svg(<path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />, big) : svg(GEAR, big)}
++        {/* (the gear and the cross are turned into one another: the new icon turns in softly — the key makes it a fresh element) */}
++        <span key={open ? "cross" : "gear"} className="icon-swap flex items-center justify-center">
++          {open ? svg(<path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />, big) : svg(GEAR, big)}
++        </span>
+       </button>
+ 
+-      {open && (
+-        // (a little way under the gear, as wide as the search bar; it floats — the panel under it does not move)
++      {shown && (
++        // (well under the round buttons, as wide as the search bar; it floats — the panel under it does not move)
+         <div
+           id={menuId}
+           role="menu"
+           aria-label={t("Settings")}
+           data-settings-menu
++          data-closing={closing ? "true" : undefined}
+           dir="ltr"
+-          className="no-scrollbar absolute left-0 right-0 z-[1] flex flex-col overflow-y-auto overscroll-contain"
++          className="settings-menu no-scrollbar absolute left-0 right-0 z-[1] flex flex-col overflow-y-auto overscroll-contain"
+           style={{
+             ...vars,
+             top: u.btn + DROP_GAP,
+-            gap: 8,
++            gap: ROW_GAP,
+             maxHeight: `calc(100dvh - ${u.btn + DROP_GAP}px - ${sa.top} - 16px)`,
+           }}
+         >
+--- a/src/index.css
++++ b/src/index.css
+@@ -316,7 +316,7 @@
+ @keyframes drop-in {
+   from {
+     opacity: 0;
+-    transform: translateY(-8px) scale(0.92);
++    transform: translateY(-10px) scale(0.96);
+   }
+   to {
+     opacity: 1;
+@@ -324,7 +324,7 @@
+   }
+ }
+ .drop-in {
+-  animation: drop-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
++  animation: drop-in 0.34s cubic-bezier(0.25, 0.8, 0.25, 1) both;
+ }
+ @media (prefers-reduced-motion: reduce) {
+   .drop-in {
+@@ -403,24 +403,91 @@
+ html.theme-fade *::before,
+ html.theme-fade *::after {
+   transition-property: background-color, color, border-color, outline-color, fill, stroke, box-shadow !important;
+-  transition-duration: 0.16s !important;
++  transition-duration: 0.3s !important;
+   transition-timing-function: ease !important;
+   transition-delay: 0s !important;
+ }
+ 
+-/* Dim and soften the stationary contents, not the settings controls. */
++/* The shade behind the Settings drop-down. It softens and veils everything on the page except the drop-down's own buttons, and it follows
++   the theme: on the DARK page it is deeper and darker, on the LIGHT page it is a paler, lighter veil — both well blurred, so the rows
++   (dark lines on the light page, pale lines on the dark one) stand out from what is behind them. It fades in and out, never snaps. */
+ .settings-scrim {
+-  background-color: rgba(23, 23, 25, 0.36);
+-  -webkit-backdrop-filter: blur(2px);
+-  backdrop-filter: blur(2px);
++  background-color: rgba(255, 255, 255, 0.76);
++  -webkit-backdrop-filter: blur(8px);
++  backdrop-filter: blur(8px);
+   touch-action: none;
++  transition: background-color 0.32s ease;
++  animation: settings-shade-in 0.36s cubic-bezier(0.45, 0, 0.25, 1) both;
+ }
+ html.dark-ui .settings-scrim {
+-  background-color: rgba(0, 0, 0, 0.5);
++  background-color: rgba(6, 6, 8, 0.8);
++}
++.settings-scrim[data-closing="true"] {
++  pointer-events: none;
++  animation: settings-shade-out 0.32s cubic-bezier(0.45, 0, 0.25, 1) both;
++}
++@keyframes settings-shade-in {
++  from {
++    opacity: 0;
++    -webkit-backdrop-filter: blur(0px);
++    backdrop-filter: blur(0px);
++  }
++  to {
++    opacity: 1;
++    -webkit-backdrop-filter: blur(8px);
++    backdrop-filter: blur(8px);
++  }
++}
++@keyframes settings-shade-out {
++  from {
++    opacity: 1;
++    -webkit-backdrop-filter: blur(8px);
++    backdrop-filter: blur(8px);
++  }
++  to {
++    opacity: 0;
++    -webkit-backdrop-filter: blur(0px);
++    backdrop-filter: blur(0px);
++  }
+ }
+ 
+-/* The rows of the Settings drop-down: framed exactly like the search bar — the same line, the same white (or the dark panel's own colour),
+-   the same height, fully round. The words sit at the left, the icon at the right. The colours come from variables set by the menu. */
++/* the drop-down itself: its rows drop in one after the other (see .drop-in); when it is put away the whole of it fades up and out */
++.settings-menu[data-closing="true"] {
++  pointer-events: none;
++  animation: settings-menu-out 0.3s cubic-bezier(0.45, 0, 0.25, 1) both;
++}
++@keyframes settings-menu-out {
++  from {
++    opacity: 1;
++    transform: none;
++  }
++  to {
++    opacity: 0;
++    transform: translateY(-8px);
++  }
++}
++
++/* the two round buttons at the top (the dark / light button and the gear): their fill, line and icon change colour softly */
++.settings-round {
++  transition: scale 0.22s ease, background-color 0.32s ease, color 0.32s ease, border-color 0.32s ease;
++}
++/* the gear and the cross turn into one another */
++.icon-swap {
++  animation: icon-swap 0.34s cubic-bezier(0.25, 0.8, 0.25, 1) both;
++}
++@keyframes icon-swap {
++  from {
++    opacity: 0;
++    transform: rotate(-80deg) scale(0.6);
++  }
++  to {
++    opacity: 1;
++    transform: none;
++  }
++}
++
++/* The rows of the Settings drop-down: the height and the roundness of the search bar, but no fill of their own — a line round an empty
++   middle, the words at the left, the icon at the right, over the shade. The colours come from the menu (they follow the theme). */
+ .settings-row {
+   display: flex;
+   width: 100%;
+@@ -429,14 +496,14 @@
+   gap: 10px;
+   border-radius: 9999px;
+   border: 1.5px solid var(--row-ink);
+-  background: var(--row-bg);
++  background: transparent;
+   color: var(--row-ink);
+   font-size: 13px;
+   font-weight: 400;
+   line-height: 1.2;
+   text-align: left;
+   cursor: pointer;
+-  transition: background-color 0.15s, scale 0.1s, box-shadow 0.15s;
++  transition: background-color 0.3s ease, color 0.32s ease, border-color 0.32s ease, scale 0.2s ease, box-shadow 0.3s ease;
+ }
+ .settings-row:hover {
+   background: var(--row-hover);
+@@ -448,15 +515,17 @@
+   outline: 2px solid var(--row-ink);
+   outline-offset: -5px;
+ }
+-/* the colours: the same frame, with the circles spread along it */
++/* the colours: nothing drawn around them — no frame, no fill — just the circles, spread along the room the row would take */
+ .settings-strip {
+   justify-content: space-between;
+   gap: 0;
+   padding: 0 14px;
+   cursor: default;
++  border: none;
++  background: transparent;
+ }
+ .settings-strip:hover {
+-  background: var(--row-bg);
++  background: transparent;
+ }
+ .settings-strip:active {
+   scale: 1;
+@@ -467,27 +536,28 @@
+   height: 0;
+   margin: 2px 14px;
+   border-top: 1px solid var(--row-line);
++  transition: border-color 0.32s ease;
+ }
+-@media (prefers-reduced-motion: reduce) {
+-  .settings-row {
+-    transition: none;
+-  }
++/* the switches: the track changes colour and the knob glides across, softly */
++.settings-switch {
++  transition: background-color 0.3s ease, border-color 0.32s ease;
+ }
+-
+-@keyframes shade-in {
+-  from {
+-    opacity: 0;
+-  }
+-  to {
+-    opacity: 1;
+-  }
+-}
+-.shade-in {
+-  animation: shade-in 0.18s ease both;
++.settings-switch-knob {
++  transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), background-color 0.3s ease;
+ }
+ @media (prefers-reduced-motion: reduce) {
+-  .shade-in {
+-    animation: none;
++  .settings-scrim,
++  .settings-scrim[data-closing="true"],
++  .settings-menu[data-closing="true"],
++  .icon-swap {
++    animation-duration: 1ms !important;
++  }
++  .settings-row,
++  .settings-round,
++  .settings-switch,
++  .settings-switch-knob,
++  .settings-divider {
++    transition: none;
+   }
+ }
+ 
+--- a/tests/settings.spec.ts
++++ b/tests/settings.spec.ts
+@@ -104,6 +104,7 @@
+     expect((await theme.innerText()).trim()).toBe("");
+ 
+     const before = await anchorPositions(page);
++    const buttonsBefore = await Promise.all([box(page.locator('[data-setting="gear"]')), box(theme), box(page.getByRole("button", { name: "Archive", exact: true }))]);
+     await openSettings(page);
+     expect(await anchorPositions(page)).toEqual(before);
+ 
+@@ -121,22 +122,28 @@
+     expect(divider.y + divider.height).toBeLessThan(sound.y);
+     expect(divider.height).toBeLessThanOrEqual(1.01);
+ 
+-    // it opens a little way under the gear (not touching it)
++    // it opens well under the round buttons (not near them)
+     const first = await box(page.locator('[data-setting="folders"]'));
+-    expect(first.y - (gear.y + gear.height)).toBeGreaterThanOrEqual(8);
++    expect(first.y - (gear.y + gear.height)).toBeGreaterThanOrEqual(26);
+ 
+     let previousBottom = -Infinity;
+     for (const key of ROW_KEYS) {
+       const row = page.locator(`[data-settings-menu] > [data-setting="${key}"]`);
+       const r = await box(row);
+-      // framed exactly like the search bar: the same left edge, width and height, and fully round
++      // the same left edge, width, height and roundness as the search bar — but no fill of its own: the words, the icon and the line
++      // round it are drawn in the light colour, over the dimmed page
+       near(r.x, field.x);
+       near(r.width, field.width);
+       near(r.height, field.height);
+       expect(r.x + r.width).toBeLessThanOrEqual(width);
+       const radius = await row.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+       expect(radius).toBeGreaterThanOrEqual(r.height / 2);
++      await expect(row).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
++      await expect(row).toHaveCSS("color", "rgb(23, 23, 25)");
++      await expect(row).toHaveCSS("border-top-color", "rgb(23, 23, 25)");
+       expect(r.y).toBeGreaterThan(previousBottom);
++      // (the room between two buttons: 16 px, then more again on either side of the thin line)
++      if (previousBottom > -Infinity) expect(r.y - previousBottom).toBeGreaterThanOrEqual(16);
+       previousBottom = r.y + r.height;
+ 
+       // the words at the left (aligned left), the icon at the right
+@@ -153,32 +160,44 @@
+       await expect(row.locator("[data-row-switch]")).toHaveCount(key === "sound" || key === "grid" ? 1 : 0);
+     }
+ 
+-    // the dark / light button: not one of the rows, round, level with the gear and just at its left
++    // the dark / light button: not one of the rows, round, level with the gear and just at its left — and while the drop-down is open it
++    // loses its fill too, so both round buttons are drawn as lines of the light colour like the rows under them
+     await expect(page.locator('[role="menu"] [data-setting="theme"]')).toHaveCount(0);
+     const th = await box(theme);
+     near(th.width, th.height);
+     expect(await theme.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius))).toBeGreaterThanOrEqual(th.width / 2);
+     expect(th.x + th.width).toBeLessThan(gear.x);
+     near(th.y + th.height / 2, gear.y + gear.height / 2);
+-    expect(gear.x - (th.x + th.width)).toBeLessThanOrEqual(12);
++    expect(gear.x - (th.x + th.width)).toBeGreaterThanOrEqual(12);
++    expect(gear.x - (th.x + th.width)).toBeLessThanOrEqual(16);
++    for (const round of [theme, page.locator('[data-setting="gear"]')]) {
++      await expect(round).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
++      await expect(round).toHaveCSS("border-top-color", "rgb(23, 23, 25)");
++      await expect(round).toHaveCSS("color", "rgb(23, 23, 25)");
++    }
++    // …and they did not move when the drop-down opened: only the rows came in below them
++    expect(await Promise.all([box(page.locator('[data-setting="gear"]')), box(theme), box(page.getByRole("button", { name: "Archive", exact: true }))])).toEqual(buttonsBefore);
+     const archive = await box(page.getByRole("button", { name: "Archive", exact: true }));
+     expect(th.x).toBeGreaterThan(archive.x + archive.width);
+ 
+-    // the colour row opens the colours under itself, in a frame of the same kind, and nothing else moves
++    // the colour row opens the colours under itself, with nothing drawn around them — no frame, no fill — and nothing else moves
+     await page.locator('[data-setting="colour"]').click();
+     await page.waitForTimeout(350); // (the strip drops in over 0.2 s: measure it once it has settled)
+     expect(await anchorPositions(page)).toEqual(before);
+-    const strip = await box(page.locator("[data-setting-palette]"));
++    const strip = page.locator("[data-setting-palette]");
++    await expect(strip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
++    await expect(strip).toHaveCSS("border-top-width", "0px");
++    const stripBox = await box(strip);
+     const colour = await box(page.locator('[data-setting="colour"]'));
+-    expect(strip.y).toBeGreaterThan(colour.y + colour.height);
+-    near(strip.x, field.x);
+-    near(strip.width, field.width);
++    expect(stripBox.y).toBeGreaterThan(colour.y + colour.height);
++    near(stripBox.x, field.x);
++    near(stripBox.width, field.width);
+     const swatches = page.locator("[data-setting-colour], [data-setting-wheel]");
+     await expect(swatches).toHaveCount(7);
+     for (const swatch of await swatches.all()) {
+       const s = await box(swatch);
+-      expect(s.x).toBeGreaterThanOrEqual(strip.x + 1.5);
+-      expect(s.x + s.width).toBeLessThanOrEqual(strip.x + strip.width - 1.5);
++      expect(s.x).toBeGreaterThanOrEqual(stripBox.x + 1.5);
++      expect(s.x + s.width).toBeLessThanOrEqual(stripBox.x + stripBox.width - 1.5);
+     }
+     await page.locator('[data-setting="colour"]').click();
+     await expect(page.locator("[data-setting-palette]")).toHaveCount(0);
+@@ -191,19 +210,26 @@
+   });
+ }
+ 
+-test("the backdrop is darker, subtly blurred, prevents click-through, and leaves the dark / light button usable", async ({ page }) => {
++test("the backdrop follows the theme (lighter on the light page, darker on the dark one), is well blurred, prevents click-through, and leaves the dark / light button usable", async ({ page }) => {
+   await bootstrap(page);
+   await openArchive(page);
+   await openSettings(page);
+   const scrim = page.locator("[data-settings-scrim]");
+-  await expect(scrim).toHaveCSS("background-color", "rgba(23, 23, 25, 0.36)");
+-  await expect(scrim).toHaveCSS("backdrop-filter", "blur(2px)");
++  // the light page: the shade is a pale, lighter veil, well blurred — and the rows are drawn in the app's dark colour on it
++  await expect(scrim).toHaveCSS("background-color", "rgba(255, 255, 255, 0.76)");
++  await expect(scrim).toHaveCSS("backdrop-filter", "blur(8px)");
+   expect(await box(scrim)).toEqual({ x: 0, y: 0, width: 1440, height: 900 });
++  await expect(page.locator('[data-setting="colour"]')).toHaveCSS("color", "rgb(23, 23, 25)");
++  await expect(page.locator("[data-settings-divider]")).toHaveCSS("border-top-color", "rgba(23, 23, 25, 0.5)");
+ 
+   // the round button beside the gear stays above the shade: it works while the drop-down is open, and the drop-down stays open
+   await page.locator('[data-setting="theme"]').click();
+   await expect(page.locator("html")).toHaveClass(/dark-ui/);
+-  await expect(scrim).toHaveCSS("background-color", "rgba(0, 0, 0, 0.5)");
++  // the dark page: the shade is deeper and darker (and just as blurred) — and the rows are drawn in the pale card colour
++  await expect(scrim).toHaveCSS("background-color", "rgba(6, 6, 8, 0.8)");
++  await expect(scrim).toHaveCSS("backdrop-filter", "blur(8px)");
++  await expect(page.locator('[data-setting="colour"]')).toHaveCSS("color", "rgb(216, 213, 204)");
++  await expect(page.locator("[data-settings-divider]")).toHaveCSS("border-top-color", "rgba(216, 213, 204, 0.5)");
+   await expect(page.locator("[data-settings-menu]")).toBeVisible();
+   await expect(page.locator('[data-setting="theme"]')).toHaveAttribute("aria-label", "Light mode");
+ 
+@@ -216,6 +242,32 @@
+   await expect(page.getByRole("textbox", { name: "Board title", exact: true })).toHaveValue("Quiet notes");
+ });
+ 
++test("the drop-down and its shade glide in and fade out softly instead of snapping", async ({ page }) => {
++  await bootstrap(page);
++  await openArchive(page);
++  await openSettings(page);
++  const scrim = page.locator("[data-settings-scrim]");
++  const first = page.locator('[data-setting="folders"]');
++  // (a touch slower than before — and gentler: 0.34 s for a row, 0.36 s for the shade)
++  await expect(first).toHaveCSS("animation-duration", "0.34s");
++  await expect(scrim).toHaveCSS("animation-duration", "0.36s");
++  await expect(first).toHaveCSS("transition-duration", /0\.3s/);
++
++  // put away: it is still on the page for a moment, fading — not interactive meanwhile — and then it is gone
++  await page.keyboard.press("Escape");
++  await expect(page.locator('[data-settings-scrim][data-closing="true"]')).toHaveCount(1);
++  await expect(page.locator('[data-settings-menu][data-closing="true"]')).toHaveCount(1);
++  await expect(page.locator("[data-settings-menu]")).toHaveCSS("pointer-events", "none");
++  await expect(page.locator("[data-settings-open]")).toHaveAttribute("data-settings-open", "false");
++  await expect(scrim).toHaveCount(0);
++  await expect(page.locator("[data-settings-menu]")).toHaveCount(0);
++
++  // opened again straight after, it begins from the rows (no colours left open from before)
++  await openSettings(page);
++  await expect(page.locator("[data-setting-palette]")).toHaveCount(0);
++  await expect(page.locator('[data-settings-scrim][data-closing="true"]')).toHaveCount(0);
++});
++
+ test("dark mode, sound, the grid, and the card colour are remembered after a reload", async ({ page }) => {
+   await bootstrap(page);
+   await openArchive(page);
+@@ -352,16 +404,52 @@
+   await expect(page.locator(".archive-panel")).toBeVisible();
+ });
+ 
+-test("the drop-down puts itself away when it is left alone, and the panel does not move", async ({ page }) => {
++test("a minute of quiet puts the drop-down away (and a touch in between starts the count again), and the panel does not move", async ({ page }) => {
++  await page.clock.install();
+   await bootstrap(page);
+   await openArchive(page);
+   const before = await anchorPositions(page);
+   await openSettings(page);
+-  await expect(page.locator("[data-settings-scrim]")).toHaveCount(0, { timeout: 7000 });
++
++  // the old limit was five seconds: it is a full minute now, so it is still there well after that has passed
++  await page.clock.fastForward(7000);
++  await expect(page.locator("[data-settings-scrim]")).toHaveCount(1);
++  await expect(page.locator("[data-settings-menu]")).toHaveCount(1);
++
++  // …and a touch while it is open starts the count again
++  await page.locator('[data-setting="sound"]').click();
++  await page.clock.fastForward(30_000);
++  await expect(page.locator("[data-settings-menu]")).toHaveCount(1);
++  await page.clock.fastForward(32_000);
++  await expect(page.locator("[data-settings-scrim]")).toHaveCount(0);
+   await expect(page.locator("[data-settings-menu]")).toHaveCount(0);
+   expect(await anchorPositions(page)).toEqual(before);
+ });
+ 
++test("a tap anywhere that is not one of the drop-down's own buttons puts it away", async ({ page }) => {
++  await bootstrap(page);
++  await openArchive(page);
++  await openSettings(page);
++  await expect(page.locator(".archive-panel")).toBeVisible();
++
++  // the board, the dimmed part of the panel, the empty corner — and the round button of the corner of the page, which sits above the
++  // shade: whatever is tapped that is not the drop-down's own gear, theme button, rows or colours, the drop-down goes
++  for (const [x, y] of [[900, 600], [120, 650], [20, 850], [70, 300]]) {
++    await page.mouse.click(x, y);
++    await expect(page.locator("[data-settings-menu]")).toHaveCount(0);
++    await expect(page.locator(".archive-panel")).toBeVisible();
++    await page.locator('[data-setting="gear"]').click();
++    await page.waitForTimeout(300);
++  }
++
++  // a tap on one of the rows (the switches, the colours) keeps it open
++  await page.locator('[data-setting="sound"]').click();
++  await expect(page.locator("[data-settings-menu]")).toHaveCount(1);
++  await page.locator('[data-setting="colour"]').click();
++  await page.locator('[data-setting-colour="#F3F0E8"]').click();
++  await expect(page.locator("[data-settings-menu]")).toHaveCount(1);
++});
++
+ test("first-visit folder setup and skipping to the board still work, and the drop-down is there", async ({ page }) => {
+   await page.goto("/");
+   await expect(page.locator("[data-folder-page]")).toBeVisible();
